@@ -1,0 +1,76 @@
+name: vitest-matrix
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: "upstream owner/name", required: true }
+      name: { description: "short name = commits/<name>.txt", required: true }
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - id: m
+        run: |
+          jq -cn --rawfile c "commits/${{ inputs.name }}.txt" '
+            ($c | split("\n") | map(select(length==40))) as $cs
+            | [ {os:"ubuntu-latest",label:"ubuntu-node20",tc:"20"},
+                {os:"macos-latest",label:"macos-node20",tc:"20"},
+                {os:"windows-latest",label:"windows-node20",tc:"20"},
+                {os:"ubuntu-latest",label:"ubuntu-node24",tc:"24"},
+                {os:"macos-latest",label:"macos-node24",tc:"24"},
+                {os:"windows-latest",label:"windows-node24",tc:"24"} ] as $e
+            | {include: [ $cs[] as $x | $e[] | . + {commit:$x} ]}' > m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+  test:
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      statuses: write
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: lab, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ matrix.commit }}
+          path: up
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ matrix.tc }}" }
+      - name: run suite (always green; verdict goes to artifact + status)
+        shell: bash
+        working-directory: up
+        run: bash ../lab/scripts/run-vitest.sh "${{ inputs.name }}" "${{ matrix.commit }}" "${{ matrix.label }}" "${{ matrix.tc }}" "$GITHUB_WORKSPACE/res"
+      - name: status
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash lab/scripts/status.sh "E016 ${{ inputs.name }} ${{ matrix.commit }} ${{ matrix.label }}" res
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v-${{ inputs.name }}-${{ matrix.commit }}-${{ matrix.label }}
+          path: res
+          retention-days: 30
+  collect:
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "v-*", path: all }
+      - run: tar czf all-${{ inputs.name }}.tgz all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: all-${{ inputs.name }}-${{ github.run_id }}
+          path: all-${{ inputs.name }}.tgz
+          retention-days: 30
