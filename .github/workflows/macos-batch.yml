@@ -47,12 +47,16 @@ jobs:
           mkdir -p res
           for c in $(cat lab/commits/${{ inputs.name }}.txt); do
             d="$GITHUB_WORKSPACE/res/${{ inputs.kind == 'rust' && 'r' || 'v' }}-${{ inputs.name }}-$c-${{ matrix.label }}"
-            ( cd up && git checkout -q -f "$c" && git clean -fdxq -e target )
-            if [ "${{ inputs.kind }}" = rust ]; then
-              ( cd up && bash ../lab/scripts/run-rust.sh "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+            if ( cd up && { git fetch -q origin "$c" || true; } && git checkout -q -f "$c" && git clean -fdxq -e target ); then
+              if [ "${{ inputs.kind }}" = rust ]; then
+                ( cd up && bash ../lab/scripts/run-rust.sh "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+              else
+                ( cd up && PATH="$NODE24_DIR:$PATH" bash ../lab/scripts/run-vitest.sh install "$d" \
+                  && PATH="$NODE${{ matrix.tc }}_DIR:$PATH" bash ../lab/scripts/run-vitest.sh test "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+              fi
             else
-              ( cd up && PATH="$NODE24_DIR:$PATH" bash ../lab/scripts/run-vitest.sh install "$d" \
-                && PATH="$NODE${{ matrix.tc }}_DIR:$PATH" bash ../lab/scripts/run-vitest.sh test "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+              mkdir -p "$d"; echo error > "$d/verdict"
+              echo "{\"name\":\"${{ inputs.name }}\",\"commit\":\"$c\",\"env\":\"${{ matrix.label }}\",\"setup\":\"checkout-failed\",\"verdict\":\"error\",\"kind\":\"${{ inputs.kind == 'rust' && 'rust' || 'vitest' }}\",\"runner_os\":\"macOS\"}" > "$d/meta.json"
             fi
             bash lab/scripts/status.sh "E016 ${{ inputs.name }} $c ${{ matrix.label }}" "$d"
           done
