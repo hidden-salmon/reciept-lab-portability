@@ -1,36 +1,27 @@
 name: macos-batch
-# macOS runners are scarce: one job walks all commits of a repository sequentially.
+# macOS runners are scarce: ONE job walks all commits of a repository sequentially (all toolchain versions in turn).
+# No matrix, no concurrency group, nothing here cancels anything.
 on:
   workflow_dispatch:
     inputs:
       repo: { description: "upstream owner/name", required: true }
       name: { description: "short name = commits/<name>.txt", required: true }
       kind: { description: "rust or vitest", required: true }
+      limit: { description: "only the first N commits (0 = all); dry runs", required: false, default: "0" }
 permissions:
   contents: read
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.m.outputs.matrix }}
-    steps:
-      - id: m
-        run: |
-          if [ "${{ inputs.kind }}" = rust ]; then echo 'matrix={"include":[{"label":"macos-stable","tc":"stable"}]}' >> "$GITHUB_OUTPUT"
-          else echo 'matrix={"include":[{"label":"macos-node20","tc":"20"},{"label":"macos-node24","tc":"24"}]}' >> "$GITHUB_OUTPUT"; fi
   batch:
-    needs: plan
     runs-on: macos-latest
-    timeout-minutes: 300
+    timeout-minutes: 340
     permissions:
       contents: read
       statuses: write
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
-        with: { path: lab, persist-credentials: false }
+        with:
+          path: lab
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -41,28 +32,39 @@ jobs:
       - run: echo "NODE24_DIR=$(dirname "$(which node)")" >> "$GITHUB_ENV"
       - name: clone upstream (public, anonymous) and walk the commits
         shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ inputs.repo }}
+          NAME: ${{ inputs.name }}
+          KIND: ${{ inputs.kind }}
+          LIMIT: ${{ inputs.limit }}
         run: |
-          git clone -q --filter=blob:none --no-checkout "https://github.com/${{ inputs.repo }}.git" up
+          [ "$LIMIT" = 0 ] && LIMIT=100000
+          git clone -q --filter=blob:none --no-checkout "https://github.com/$REPO.git" up
           mkdir -p res
-          for c in $(cat lab/commits/${{ inputs.name }}.txt); do
-            d="$GITHUB_WORKSPACE/res/${{ inputs.kind == 'rust' && 'r' || 'v' }}-${{ inputs.name }}-$c-${{ matrix.label }}"
-            if ( cd up && { git fetch -q origin "$c" || true; } && git checkout -q -f "$c" && git clean -fdxq -e target ); then
-              if [ "${{ inputs.kind }}" = rust ]; then
-                ( cd up && bash ../lab/scripts/run-rust.sh "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+          if [ "$KIND" = rust ]; then pfx=r; labels="macos-stable:stable"; else pfx=v; labels="macos-node20:20 macos-node24:24"; fi
+          for c in $(head -n "$LIMIT" "lab/commits/$NAME.txt"); do
+            for lt in $labels; do
+              label=${lt%%:*}; tc=${lt##*:}
+              d="$GITHUB_WORKSPACE/res/$pfx-$NAME-$c-$label"
+              if ( cd up && { git fetch -q origin "$c" || true; } && git checkout -q -f "$c" && git clean -fdxq -e target ); then
+                if [ "$KIND" = rust ]; then
+                  ( cd up && bash ../lab/scripts/run-rust.sh "$NAME" "$c" "$label" "$tc" "$d" )
+                else
+                  nd="NODE${tc}_DIR"
+                  ( cd up && PATH="$NODE24_DIR:$PATH" bash ../lab/scripts/run-vitest.sh install "$d" \
+                    && PATH="${!nd}:$PATH" bash ../lab/scripts/run-vitest.sh test "$NAME" "$c" "$label" "$tc" "$d" )
+                fi
               else
-                ( cd up && PATH="$NODE24_DIR:$PATH" bash ../lab/scripts/run-vitest.sh install "$d" \
-                  && PATH="$NODE${{ matrix.tc }}_DIR:$PATH" bash ../lab/scripts/run-vitest.sh test "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+                mkdir -p "$d"; echo error > "$d/verdict"
+                echo "{\"name\":\"$NAME\",\"commit\":\"$c\",\"env\":\"$label\",\"setup\":\"checkout-failed\",\"verdict\":\"error\",\"kind\":\"$KIND\",\"runner_os\":\"macOS\"}" > "$d/meta.json"
               fi
-            else
-              mkdir -p "$d"; echo error > "$d/verdict"
-              echo "{\"name\":\"${{ inputs.name }}\",\"commit\":\"$c\",\"env\":\"${{ matrix.label }}\",\"setup\":\"checkout-failed\",\"verdict\":\"error\",\"kind\":\"${{ inputs.kind == 'rust' && 'rust' || 'vitest' }}\",\"runner_os\":\"macOS\"}" > "$d/meta.json"
-            fi
-            bash lab/scripts/status.sh "E016 ${{ inputs.name }} $c ${{ matrix.label }}" "$d"
+              bash lab/scripts/status.sh "E016 $NAME $c $label" "$d"
+            done
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: m-${{ inputs.name }}-${{ matrix.label }}
+          name: m-${{ inputs.name }}
           path: res
           retention-days: 30

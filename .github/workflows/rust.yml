@@ -4,6 +4,7 @@ on:
     inputs:
       repo: { description: "upstream owner/name", required: true }
       name: { description: "short name = commits/<name>.txt", required: true }
+      limit: { description: "only the first N commits (0 = all); dry runs", required: false, default: "0" }
       skip_macos: { description: "true = leave macOS to macos-batch.yml (macOS runners are scarce)", required: false, default: "false" }
 permissions:
   contents: read
@@ -17,7 +18,9 @@ jobs:
         with: { persist-credentials: false }
       - id: m
         run: |
-          jq -cn --arg skip "${{ inputs.skip_macos }}" --rawfile c "commits/${{ inputs.name }}.txt" '
+          lim="${{ inputs.limit }}"; [ "$lim" = 0 ] && lim=100000
+          head -n "$lim" "commits/${{ inputs.name }}.txt" > c.txt
+          jq -cn --arg skip "${{ inputs.skip_macos }}" --rawfile c c.txt '
             ($c | split("\n") | map(select(length==40))) as $cs
             | [ {os:"ubuntu-latest",label:"ubuntu-stable",tc:"stable"},
                 {os:"macos-latest",label:"macos-stable",tc:"stable"},
