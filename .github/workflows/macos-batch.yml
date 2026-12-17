@@ -1,0 +1,64 @@
+name: macos-batch
+# macOS runners are scarce: one job walks all commits of a repository sequentially.
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: "upstream owner/name", required: true }
+      name: { description: "short name = commits/<name>.txt", required: true }
+      kind: { description: "rust or vitest", required: true }
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          if [ "${{ inputs.kind }}" = rust ]; then echo 'matrix={"include":[{"label":"macos-stable","tc":"stable"}]}' >> "$GITHUB_OUTPUT"
+          else echo 'matrix={"include":[{"label":"macos-node20","tc":"20"},{"label":"macos-node24","tc":"24"}]}' >> "$GITHUB_OUTPUT"; fi
+  batch:
+    needs: plan
+    runs-on: macos-latest
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      statuses: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: lab, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: echo "NODE20_DIR=$(dirname "$(which node)")" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: echo "NODE24_DIR=$(dirname "$(which node)")" >> "$GITHUB_ENV"
+      - name: clone upstream (public, anonymous) and walk the commits
+        shell: bash
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git clone -q --filter=blob:none --no-checkout "https://github.com/${{ inputs.repo }}.git" up
+          mkdir -p res
+          for c in $(cat lab/commits/${{ inputs.name }}.txt); do
+            d="$GITHUB_WORKSPACE/res/${{ inputs.kind == 'rust' && 'r' || 'v' }}-${{ inputs.name }}-$c-${{ matrix.label }}"
+            ( cd up && git checkout -q -f "$c" && git clean -fdxq -e target )
+            if [ "${{ inputs.kind }}" = rust ]; then
+              ( cd up && bash ../lab/scripts/run-rust.sh "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+            else
+              ( cd up && PATH="$NODE24_DIR:$PATH" bash ../lab/scripts/run-vitest.sh install "$d" \
+                && PATH="$NODE${{ matrix.tc }}_DIR:$PATH" bash ../lab/scripts/run-vitest.sh test "${{ inputs.name }}" "$c" "${{ matrix.label }}" "${{ matrix.tc }}" "$d" )
+            fi
+            bash lab/scripts/status.sh "E016 ${{ inputs.name }} $c ${{ matrix.label }}" "$d"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m-${{ inputs.name }}-${{ matrix.label }}
+          path: res
+          retention-days: 30

@@ -4,6 +4,7 @@ on:
     inputs:
       repo: { description: "upstream owner/name", required: true }
       name: { description: "short name = commits/<name>.txt", required: true }
+      skip_macos: { description: "true = leave macOS to macos-batch.yml (macOS runners are scarce)", required: false, default: "false" }
 permissions:
   contents: read
 jobs:
@@ -16,13 +17,13 @@ jobs:
         with: { persist-credentials: false }
       - id: m
         run: |
-          jq -cn --rawfile c "commits/${{ inputs.name }}.txt" '
+          jq -cn --arg skip "${{ inputs.skip_macos }}" --rawfile c "commits/${{ inputs.name }}.txt" '
             ($c | split("\n") | map(select(length==40))) as $cs
             | [ {os:"ubuntu-latest",label:"ubuntu-stable",tc:"stable"},
                 {os:"macos-latest",label:"macos-stable",tc:"stable"},
                 {os:"windows-latest",label:"windows-stable",tc:"stable"},
                 {os:"ubuntu-latest",label:"ubuntu-msrv",tc:"msrv"} ] as $e
-            | {include: [ $cs[] as $x | $e[] | . + {commit:$x} ]}' > m.json
+            | {include: [ $cs[] as $x | $e[] | select(($skip != "true") or (.os | startswith("macos") | not)) | . + {commit:$x} ]}' > m.json
           echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
   test:
     needs: plan
