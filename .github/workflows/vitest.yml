@@ -47,11 +47,19 @@ jobs:
           path: up
           persist-credentials: false
       - uses: actions/setup-node@v4
-        with: { node-version: "${{ matrix.tc }}" }
-      - name: run suite (always green; verdict goes to artifact + status)
+        with:
+          node-version: "24"
+      - name: install dependencies (node 24)
         shell: bash
         working-directory: up
-        run: bash ../lab/scripts/run-vitest.sh "${{ inputs.name }}" "${{ matrix.commit }}" "${{ matrix.label }}" "${{ matrix.tc }}" "$GITHUB_WORKSPACE/res"
+        run: bash ../lab/scripts/run-vitest.sh install "$GITHUB_WORKSPACE/res"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.tc }}
+      - name: run suite under the node under test (always green; verdict goes to artifact + status)
+        shell: bash
+        working-directory: up
+        run: bash ../lab/scripts/run-vitest.sh test "${{ inputs.name }}" "${{ matrix.commit }}" "${{ matrix.label }}" "${{ matrix.tc }}" "$GITHUB_WORKSPACE/res"
       - name: status
         shell: bash
         env: { GH_TOKEN: "${{ github.token }}" }
